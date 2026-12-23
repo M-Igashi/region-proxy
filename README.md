@@ -81,6 +81,7 @@ region-proxy start                              # Use default region
 region-proxy start --region us-west-2           # Specify region
 region-proxy start --port 8080                  # Custom port
 region-proxy start --no-system-proxy            # Don't configure system proxy
+region-proxy start --allow-any-ip               # Allow SSH from any IP address, not only yours
 ```
 
 ### Check status
@@ -88,6 +89,14 @@ region-proxy start --no-system-proxy            # Don't configure system proxy
 ```bash
 region-proxy status
 ```
+
+### Reconnect
+
+```bash
+region-proxy reconnect
+```
+
+Restores the SSH tunnel after sleep or a network change, using the same instance.
 
 ### Stop the proxy
 
@@ -220,7 +229,7 @@ For a manually created policy, add the `ssm:GetParameters` statement shown above
 
 ## How it works
 
-1. Creates a temporary security group allowing SSH access
+1. Creates a temporary security group allowing SSH access from your current public IP address, looked up through `checkip.amazonaws.com`
 2. Generates a temporary SSH key pair
 3. Launches a minimal EC2 instance (t4g.nano) with the latest Amazon Linux 2023 AMI, resolved by EC2 from the AWS public SSM parameter
 4. Establishes an SSH tunnel with dynamic port forwarding
@@ -246,6 +255,20 @@ The IAM policy predates v2.0.0. See [Upgrading from v1.3.0 or earlier](#upgradin
 
 ```bash
 region-proxy config set-region ap-northeast-1
+```
+
+**SSH connection times out**
+
+Your network may use several public IP addresses, so SSH leaves from a different one than the lookup.
+
+```bash
+region-proxy start --allow-any-ip
+```
+
+**Apps lose their connection after sleep or a network change**
+
+```bash
+region-proxy reconnect
 ```
 
 **Orphaned resources**

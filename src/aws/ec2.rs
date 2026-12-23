@@ -108,8 +108,12 @@ impl Ec2Manager {
         Ok(group_id)
     }
 
-    pub async fn allow_ssh(&self, group_id: &str) -> Result<()> {
-        self.client
+    /// Allow SSH from `cidr`. Succeeds if the rule already exists.
+    pub async fn allow_ssh(&self, group_id: &str, cidr: &str) -> Result<()> {
+        debug!("Allowing SSH from {} in {}", cidr, group_id);
+
+        let result = self
+            .client
             .authorize_security_group_ingress()
             .group_id(group_id)
             .ip_permissions(
@@ -117,14 +121,16 @@ impl Ec2Manager {
                     .ip_protocol("tcp")
                     .from_port(22)
                     .to_port(22)
-                    .ip_ranges(IpRange::builder().cidr_ip("0.0.0.0/0").build())
+                    .ip_ranges(IpRange::builder().cidr_ip(cidr).build())
                     .build(),
             )
             .send()
-            .await
-            .context("Failed to add SSH ingress rule")?;
+            .await;
 
-        Ok(())
+        match result {
+            Err(e) if e.code() == Some("InvalidPermission.Duplicate") => Ok(()),
+            other => other.map(drop).context("Failed to add SSH ingress rule"),
+        }
     }
 
     pub async fn create_key_pair(&self) -> Result<(String, String)> {
