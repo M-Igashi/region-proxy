@@ -219,6 +219,8 @@ For a manually created policy, add the `ssm:GetParameters` statement shown above
 
 When you stop the proxy, all resources are automatically cleaned up.
 
+If you forget to stop it, the instance terminates itself 24 hours after launch, even if your Mac is off. Run `region-proxy stop` afterwards to turn off the system proxy and delete the security group and key pair, which are free of charge.
+
 ## Troubleshooting
 
 **AuthFailure or credential errors**

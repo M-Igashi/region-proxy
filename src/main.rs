@@ -127,6 +127,10 @@ async fn cmd_start(
     println!("   Region:    {} ({})", region_info.name, state.region);
     println!("   Public IP: {}", state.public_ip);
     println!("   SOCKS:     localhost:{}", port);
+    println!(
+        "   Limit:     the instance terminates after {} hours",
+        aws::ec2::MAX_LIFETIME_HOURS
+    );
     println!();
     println!("   To stop:   region-proxy stop");
     println!();
