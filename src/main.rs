@@ -5,7 +5,7 @@ mod proxy;
 mod state;
 mod store;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use clap::{Parser, ValueEnum};
 use cli::{Cli, Commands, ConfigAction, UnsetOption};
@@ -18,6 +18,8 @@ use tokio::signal::ctrl_c;
 use tokio::task::JoinSet;
 use tracing::{error, info, warn, Level};
 use tracing_subscriber::{filter::Targets, fmt, prelude::*};
+
+const ANY_IP: &str = "0.0.0.0/0";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -44,7 +46,9 @@ async fn main() -> Result<()> {
             port,
             instance_type,
             no_system_proxy,
-        } => cmd_start(region, port, instance_type, no_system_proxy).await,
+            allow_any_ip,
+        } => cmd_start(region, port, instance_type, no_system_proxy, allow_any_ip).await,
+        Commands::Reconnect => cmd_reconnect().await,
         Commands::Stop { force } => cmd_stop(force).await,
         Commands::Status => cmd_status(),
         Commands::ListRegions { detailed } => {
@@ -61,6 +65,7 @@ async fn cmd_start(
     port: Option<u16>,
     instance_type: Option<String>,
     no_system_proxy: bool,
+    allow_any_ip: bool,
 ) -> Result<()> {
     let prefs = Preferences::load()?;
 
@@ -82,7 +87,9 @@ async fn cmd_start(
     let enable_system_proxy = !no_system_proxy && !prefs.no_system_proxy.unwrap_or(false);
 
     if ProxyState::load()?.is_some() {
-        bail!("A proxy is already running. Use 'region-proxy stop' first.");
+        bail!(
+            "A proxy is already running. Use 'region-proxy stop' first, or 'region-proxy reconnect' if the tunnel dropped."
+        );
     }
 
     let region_info = require_region(&region)?;
@@ -103,7 +110,7 @@ async fn cmd_start(
     };
 
     let result = tokio::select! {
-        r = provision(&ec2, &mut state, &instance_type, enable_system_proxy) => r,
+        r = provision(&ec2, &mut state, &instance_type, enable_system_proxy, allow_any_ip) => r,
         _ = ctrl_c() => Err(anyhow!(
             "Interrupted. If an instance was being launched, run 'region-proxy cleanup --region {}'",
             state.region
@@ -141,11 +148,26 @@ async fn provision(
     state: &mut ProxyState,
     instance_type: &str,
     enable_system_proxy: bool,
+    allow_any_ip: bool,
 ) -> Result<()> {
     info!("🔒 Creating security group...");
     state.security_group_id = ec2.create_security_group().await?;
     state.save()?;
-    ec2.allow_ssh(&state.security_group_id).await?;
+    let cidr = if allow_any_ip {
+        ANY_IP.to_string()
+    } else {
+        match aws::public_ip().await {
+            Ok(ip) => format!("{}/32", ip),
+            Err(e) => {
+                warn!(
+                    "Could not look up your public IP address, allowing SSH from any address: {:#}",
+                    e
+                );
+                ANY_IP.to_string()
+            }
+        }
+    };
+    ec2.allow_ssh(&state.security_group_id, &cidr).await?;
 
     info!("🔑 Creating key pair...");
     let (key_name, private_key) = ec2.create_key_pair().await?;
@@ -246,6 +268,60 @@ async fn cmd_stop(force: bool) -> Result<()> {
     Ok(())
 }
 
+async fn cmd_reconnect() -> Result<()> {
+    let Some(mut state) = ProxyState::load()? else {
+        bail!("No active proxy found. Use 'region-proxy start' first.");
+    };
+    if state.instance_id.is_empty() {
+        bail!("The proxy was never fully started. Use 'region-proxy stop --force' first.");
+    }
+
+    info!("🔗 Stopping the old SSH tunnel...");
+    proxy::stop_ssh_tunnel(state.local_port)?;
+
+    info!("🖥️  Checking EC2 instance...");
+    let ec2 = aws::Ec2Manager::new(&aws::load_config(&state.region).await, &state.region);
+    state.public_ip = ec2.wait_for_instance(&state.instance_id).await.context(
+        "Could not confirm that the instance is running. If it was terminated, use 'region-proxy stop' and then 'region-proxy start'.",
+    )?;
+    state.save()?;
+
+    // The previous address stays allowed: removing it would need another IAM permission
+    match aws::public_ip().await {
+        Ok(ip) => {
+            ec2.allow_ssh(&state.security_group_id, &format!("{}/32", ip))
+                .await?
+        }
+        Err(e) => warn!(
+            "Could not look up your public IP address, keeping the SSH rules: {:#}",
+            e
+        ),
+    }
+
+    info!("🔗 Starting SSH tunnel...");
+    let key_path = store::key_path(&state.key_pair_name)?;
+    proxy::start_ssh_tunnel(&state.public_ip, &key_path, state.local_port).await?;
+
+    // The active network service may have changed, for example from Wi-Fi to Ethernet
+    if let Some(old_service) = state.system_proxy_service.take() {
+        info!("🌐 Configuring system proxy...");
+        let service = proxy::enable_socks_proxy(state.local_port)?;
+        state.system_proxy_service = Some(service.clone());
+        state.save()?;
+        if service != old_service {
+            if let Err(e) = proxy::disable_socks_proxy(&old_service) {
+                warn!("{:#}", e);
+            }
+        }
+    }
+
+    println!();
+    println!("✅ Proxy reconnected!");
+    println!();
+
+    Ok(())
+}
+
 fn cmd_status() -> Result<()> {
     let Some(state) = ProxyState::load()? else {
         println!("No active proxy.");
@@ -291,6 +367,10 @@ fn cmd_status() -> Result<()> {
         duration.num_hours(),
         duration.num_minutes() % 60
     );
+    if !ssh_running {
+        println!();
+        println!("   To restore the tunnel: region-proxy reconnect");
+    }
     println!();
 
     Ok(())

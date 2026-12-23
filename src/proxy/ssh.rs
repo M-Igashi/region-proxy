@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 use tracing::debug;
 
 const SSH_USER: &str = "ec2-user";
@@ -81,5 +82,13 @@ pub fn stop_ssh_tunnel(port: u16) -> Result<()> {
     if !status.success() {
         bail!("Failed to stop SSH process {}", pid);
     }
-    Ok(())
+
+    // Wait until the port is free so that `reconnect` can use it again
+    for _ in 0..20 {
+        if find_ssh_pid(port)?.is_none() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    bail!("SSH process {} is still running", pid)
 }

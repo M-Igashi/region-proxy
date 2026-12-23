@@ -33,7 +33,14 @@ pub enum Commands {
         /// Skip macOS system proxy configuration
         #[arg(long)]
         no_system_proxy: bool,
+
+        /// Allow SSH from any IP address instead of only your current public one
+        #[arg(long)]
+        allow_any_ip: bool,
     },
+
+    /// Restore the SSH tunnel of the running proxy, e.g. after sleep or a network change
+    Reconnect,
 
     /// Stop the running proxy and cleanup AWS resources
     Stop {
