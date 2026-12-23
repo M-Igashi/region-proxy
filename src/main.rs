@@ -96,6 +96,9 @@ async fn cmd_start(
     if TcpStream::connect(("127.0.0.1", port)).is_ok() {
         bail!("Local port {} is already in use", port);
     }
+    if enable_system_proxy {
+        proxy::ensure_no_other_socks_proxy(port)?;
+    }
 
     info!("🚀 Starting proxy in {} ({})", region_info.name, region);
     info!("   Instance type: {}", instance_type);
