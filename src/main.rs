@@ -6,7 +6,6 @@ mod state;
 mod store;
 
 use anyhow::{anyhow, bail, Result};
-use chrono::Utc;
 use clap::{Parser, ValueEnum};
 use cli::{Cli, Commands, ConfigAction, UnsetOption};
 use config::{
@@ -105,12 +104,7 @@ async fn cmd_start(
     info!("   Local port: {}", port);
 
     let ec2 = aws::Ec2Manager::new(&aws::load_config(&region).await, &region);
-    let mut state = ProxyState {
-        region,
-        local_port: port,
-        started_at: Utc::now(),
-        ..Default::default()
-    };
+    let mut state = ProxyState::new(region, port);
 
     let result = tokio::select! {
         r = provision(&ec2, &mut state, &instance_type, enable_system_proxy, allow_any_ip) => r,
@@ -347,7 +341,6 @@ fn cmd_status() -> Result<()> {
         return Ok(());
     };
 
-    let duration = Utc::now().signed_duration_since(state.started_at);
     let ssh_running = proxy::find_ssh_pid(state.local_port)?.is_some();
     let proxy_enabled = state
         .system_proxy_service
@@ -382,9 +375,11 @@ fn cmd_status() -> Result<()> {
         }
     );
     println!(
-        "   Running for: {}h {}m",
-        duration.num_hours(),
-        duration.num_minutes() % 60
+        "   Running for: {}",
+        state
+            .running_time()
+            .map(|t| format!("{}h {}m", t.as_secs() / 3600, t.as_secs() / 60 % 60))
+            .unwrap_or_else(|| "unknown".to_string())
     );
     if !ssh_running {
         println!();
