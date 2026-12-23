@@ -19,28 +19,53 @@ fn networksetup(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn active_network_service() -> Result<String> {
-    let services = networksetup(&["-listallnetworkservices"])?;
+/// Parse `networksetup -listnetworkserviceorder` into (service, device) pairs, skipping
+/// disabled services
+fn parse_service_order(output: &str) -> Vec<(&str, &str)> {
+    let lines: Vec<&str> = output.lines().collect();
+    lines
+        .windows(2)
+        .filter(|pair| !pair[0].starts_with("(*)") && pair[1].starts_with("(Hardware Port:"))
+        .filter_map(|pair| {
+            let (_, service) = pair[0].split_once(") ")?;
+            let (_, device) = pair[1].strip_suffix(')')?.rsplit_once("Device: ")?;
+            Some((service, device))
+        })
+        .collect()
+}
 
-    for service in [
-        "Wi-Fi",
-        "Ethernet",
-        "USB 10/100/1000 LAN",
-        "Thunderbolt Ethernet",
-    ] {
-        if !services.lines().any(|line| line == service) {
-            continue;
-        }
-        let Ok(info) = networksetup(&["-getinfo", service]) else {
-            continue;
-        };
-        let has_ip = info
-            .lines()
-            .any(|line| line.starts_with("IP address:") && !line.ends_with("none"));
-        if has_ip {
-            debug!("Found active network service: {}", service);
-            return Ok(service.to_string());
-        }
+fn default_route_device() -> Option<String> {
+    let output = Command::new("route")
+        .args(["-n", "get", "default"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("interface: ").map(str::to_string))
+}
+
+fn has_ip_address(service: &str) -> bool {
+    networksetup(&["-getinfo", service]).is_ok_and(|info| {
+        info.lines()
+            .any(|line| line.starts_with("IP address:") && !line.ends_with("none"))
+    })
+}
+
+/// macOS uses the proxy settings of the primary service, which owns the default route.
+/// A VPN device has no entry in the service list, so fall back to the service order.
+fn active_network_service() -> Result<String> {
+    let output = networksetup(&["-listnetworkserviceorder"])?;
+    let services = parse_service_order(&output);
+    let default_device = default_route_device();
+
+    let active = services
+        .iter()
+        .find(|(_, device)| Some(*device) == default_device.as_deref())
+        .or_else(|| services.iter().find(|(service, _)| has_ip_address(service)));
+
+    if let Some((service, device)) = active {
+        debug!("Found active network service: {} ({})", service, device);
+        return Ok(service.to_string());
     }
 
     warn!("Could not detect active network service, falling back to Wi-Fi");
@@ -69,4 +94,27 @@ pub fn disable_socks_proxy(service: &str) -> Result<()> {
 
 pub fn is_socks_proxy_enabled(service: &str) -> Result<bool> {
     Ok(networksetup(&["-getsocksfirewallproxy", service])?.contains("Enabled: Yes"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_service_order() {
+        let output = "An asterisk (*) denotes that a network service is disabled.
+(1) USB 10/100/1G/2.5G LAN
+(Hardware Port: USB 10/100/1G/2.5G LAN, Device: en10)
+
+(*) Thunderbolt Bridge
+(Hardware Port: Thunderbolt Bridge, Device: bridge0)
+
+(2) Wi-Fi (home)
+(Hardware Port: Wi-Fi, Device: en0)
+";
+        assert_eq!(
+            parse_service_order(output),
+            [("USB 10/100/1G/2.5G LAN", "en10"), ("Wi-Fi (home)", "en0")]
+        );
+    }
 }
