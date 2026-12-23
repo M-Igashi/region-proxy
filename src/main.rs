@@ -113,7 +113,9 @@ async fn cmd_start(
         error!("Failed to establish proxy: {:#}", e);
         warn!("Cleaning up resources...");
         tokio::select! {
-            r = release_resources(&ec2, &state, true) => r?,
+            r = release_resources(&ec2, &state, true) => if r? > 0 {
+                warn!("{}", leftover_hint(&state.region));
+            },
             _ = ctrl_c() => bail!(
                 "Cleanup interrupted. Run 'region-proxy stop --force' and then 'region-proxy cleanup' to finish it."
             ),
@@ -180,19 +182,29 @@ async fn provision(
 }
 
 /// Tear down everything recorded in `state`. With `force`, failures are logged and skipped.
-async fn release_resources(ec2: &aws::Ec2Manager, state: &ProxyState, force: bool) -> Result<()> {
+/// Returns the number of skipped failures.
+async fn release_resources(ec2: &aws::Ec2Manager, state: &ProxyState, force: bool) -> Result<u32> {
+    let mut failures = 0;
+    let mut tolerate = |result: Result<()>| match result {
+        Err(e) if force => {
+            warn!("{:#}", e);
+            failures += 1;
+            Ok(())
+        }
+        other => other,
+    };
+
     if let Some(service) = &state.system_proxy_service {
         info!("🌐 Disabling system proxy...");
-        tolerate(force, proxy::disable_socks_proxy(service))?;
+        tolerate(proxy::disable_socks_proxy(service))?;
     }
 
     info!("🔗 Stopping SSH tunnel...");
-    tolerate(force, proxy::stop_ssh_tunnel(state.local_port))?;
+    tolerate(proxy::stop_ssh_tunnel(state.local_port))?;
 
     if !state.instance_id.is_empty() {
         info!("🖥️  Terminating EC2 instance...");
         tolerate(
-            force,
             ec2.terminate_instances(std::slice::from_ref(&state.instance_id))
                 .await,
         )?;
@@ -200,30 +212,25 @@ async fn release_resources(ec2: &aws::Ec2Manager, state: &ProxyState, force: boo
 
     if !state.key_pair_name.is_empty() {
         info!("🔑 Deleting key pair...");
-        tolerate(force, ec2.delete_key_pair(&state.key_pair_name).await)?;
+        tolerate(ec2.delete_key_pair(&state.key_pair_name).await)?;
         let key_path = store::key_path(&state.key_pair_name)?;
-        tolerate(force, store::remove_file_if_exists(&key_path).map(drop))?;
+        tolerate(store::remove_file_if_exists(&key_path).map(drop))?;
     }
 
     if !state.security_group_id.is_empty() {
         info!("🔒 Deleting security group...");
-        tolerate(
-            force,
-            ec2.delete_security_group(&state.security_group_id).await,
-        )?;
+        tolerate(ec2.delete_security_group(&state.security_group_id).await)?;
     }
 
-    ProxyState::delete()
+    ProxyState::delete()?;
+    Ok(failures)
 }
 
-fn tolerate(force: bool, result: Result<()>) -> Result<()> {
-    match result {
-        Err(e) if force => {
-            warn!("{:#}", e);
-            Ok(())
-        }
-        other => other,
-    }
+fn leftover_hint(region: &str) -> String {
+    format!(
+        "Some steps failed. Run 'region-proxy cleanup --region {}' to remove leftover AWS resources.",
+        region
+    )
 }
 
 async fn cmd_stop(force: bool) -> Result<()> {
@@ -237,7 +244,9 @@ async fn cmd_stop(force: bool) -> Result<()> {
 
     info!("🛑 Stopping proxy...");
     let ec2 = aws::Ec2Manager::new(&aws::load_config(&state.region).await, &state.region);
-    release_resources(&ec2, &state, force).await?;
+    if release_resources(&ec2, &state, force).await? > 0 {
+        bail!("{}", leftover_hint(&state.region));
+    }
 
     println!();
     println!("✅ Proxy stopped and cleaned up!");
@@ -329,37 +338,56 @@ async fn cmd_cleanup(region: Option<&str>) -> Result<()> {
     let mut set = JoinSet::new();
     for region_code in regions {
         let ec2 = aws::Ec2Manager::new(&config, region_code);
-        set.spawn(cleanup_region(ec2, region_code));
+        set.spawn(async move { (region_code, cleanup_region(ec2, region_code).await) });
     }
 
     let mut total_cleaned = 0u32;
+    let mut failures = 0u32;
     while let Some(res) = set.join_next().await {
         match res {
-            Ok(Ok(n)) => total_cleaned += n,
-            Ok(Err(e)) => warn!("Region cleanup failed: {:#}", e),
-            Err(e) => warn!("Task join error: {}", e),
+            Ok((_, Ok((cleaned, failed)))) => {
+                total_cleaned += cleaned;
+                failures += failed;
+            }
+            Ok((region_code, Err(e))) => {
+                warn!("Failed to clean up {}: {:#}", region_code, e);
+                failures += 1;
+            }
+            Err(e) => {
+                warn!("Task join error: {}", e);
+                failures += 1;
+            }
         }
     }
 
-    if total_cleaned == 0 {
-        println!("No orphaned resources found.");
-    } else {
+    if total_cleaned > 0 {
         println!();
         println!("Cleaned up {} resource(s).", total_cleaned);
+    }
+    if failures > 0 {
+        bail!(
+            "Cleanup incomplete: {} operation(s) failed. AWS resources may still be running.",
+            failures
+        );
+    }
+    if total_cleaned == 0 {
+        println!("No orphaned resources found.");
     }
 
     Ok(())
 }
 
-async fn cleanup_region(ec2: aws::Ec2Manager, region_code: &'static str) -> Result<u32> {
+/// Returns the number of deleted resources and the number of failed deletions
+async fn cleanup_region(ec2: aws::Ec2Manager, region_code: &'static str) -> Result<(u32, u32)> {
     info!("Checking region: {}", region_code);
     let orphaned = ec2.find_orphaned_resources().await?;
     if orphaned.is_empty() {
-        return Ok(0);
+        return Ok((0, 0));
     }
 
     println!("Found orphaned resources in {}:", region_code);
     let mut cleaned = 0u32;
+    let mut failed = 0u32;
 
     if !orphaned.instance_ids.is_empty() {
         println!(
@@ -368,7 +396,10 @@ async fn cleanup_region(ec2: aws::Ec2Manager, region_code: &'static str) -> Resu
         );
         match ec2.terminate_instances(&orphaned.instance_ids).await {
             Ok(()) => cleaned += orphaned.instance_ids.len() as u32,
-            Err(e) => warn!("Failed to terminate instances in {}: {:#}", region_code, e),
+            Err(e) => {
+                warn!("Failed to terminate instances in {}: {:#}", region_code, e);
+                failed += 1;
+            }
         }
     }
 
@@ -376,7 +407,10 @@ async fn cleanup_region(ec2: aws::Ec2Manager, region_code: &'static str) -> Resu
         println!("  Deleting key pair: {}", name);
         match ec2.delete_key_pair(name).await {
             Ok(()) => cleaned += 1,
-            Err(e) => warn!("Failed to delete key pair {}: {:#}", name, e),
+            Err(e) => {
+                warn!("Failed to delete key pair {}: {:#}", name, e);
+                failed += 1;
+            }
         }
     }
 
@@ -384,11 +418,14 @@ async fn cleanup_region(ec2: aws::Ec2Manager, region_code: &'static str) -> Resu
         println!("  Deleting security group: {}", id);
         match ec2.delete_security_group(id).await {
             Ok(()) => cleaned += 1,
-            Err(e) => warn!("Failed to delete security group {}: {:#}", id, e),
+            Err(e) => {
+                warn!("Failed to delete security group {}: {:#}", id, e);
+                failed += 1;
+            }
         }
     }
 
-    Ok(cleaned)
+    Ok((cleaned, failed))
 }
 
 fn cmd_config(action: ConfigAction) -> Result<()> {
