@@ -9,6 +9,9 @@ const SSH_USER: &str = "ec2-user";
 /// ssh retries the connection while the instance boots (`ConnectionAttempts`), and
 /// `-f` returns once authentication and the local forward succeed, so a successful
 /// exit status means the tunnel is up.
+/// The explicit `localhost` bind address and `IdentitiesOnly` override `GatewayPorts` and
+/// agent keys from the user's environment, which could expose the proxy to the network or
+/// exhaust the server's authentication attempts.
 pub async fn start_ssh_tunnel(host: &str, key_path: &Path, local_port: u16) -> Result<()> {
     debug!(
         "Starting SSH tunnel to {}@{} on port {}",
@@ -17,8 +20,12 @@ pub async fn start_ssh_tunnel(host: &str, key_path: &Path, local_port: u16) -> R
 
     let status = tokio::process::Command::new("ssh")
         .args(["-f", "-N", "-D"])
-        .arg(local_port.to_string())
+        .arg(format!("localhost:{}", local_port))
         .args([
+            "-o",
+            "LogLevel=ERROR",
+            "-o",
+            "IdentitiesOnly=yes",
             "-o",
             "ConnectTimeout=5",
             "-o",
@@ -39,7 +46,6 @@ pub async fn start_ssh_tunnel(host: &str, key_path: &Path, local_port: u16) -> R
         .arg(format!("{}@{}", SSH_USER, host))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .kill_on_drop(true)
         .status()
         .await
