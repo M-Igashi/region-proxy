@@ -4,7 +4,8 @@ use aws_sdk_ec2::client::Waiters;
 use aws_sdk_ec2::config::Region;
 use aws_sdk_ec2::error::ProvideErrorMetadata;
 use aws_sdk_ec2::types::{
-    Filter, InstanceType, IpPermission, IpRange, ResourceType, Tag, TagSpecification,
+    Filter, InstanceType, IpPermission, IpRange, ResourceType, ShutdownBehavior, Tag,
+    TagSpecification,
 };
 use aws_sdk_ec2::Client;
 use std::time::Duration;
@@ -13,6 +14,11 @@ use tracing::{debug, info};
 
 const RESOURCE_PREFIX: &str = "region-proxy";
 const CREATED_BY_TAG: &str = "CreatedBy";
+
+pub const MAX_LIFETIME_HOURS: u32 = 24;
+
+/// Base64 of "#!/bin/sh\nshutdown -P +1440\n" (24 hours), the encoding the API requires
+const SHUTDOWN_USER_DATA: &str = "IyEvYmluL3NoCnNodXRkb3duIC1QICsxNDQwCg==";
 
 pub async fn load_config(region: &str) -> SdkConfig {
     aws_config::defaults(aws_config::BehaviorVersion::latest())
@@ -169,6 +175,9 @@ impl Ec2Manager {
             .max_count(1)
             .security_group_ids(security_group_id)
             .key_name(key_name)
+            // The instance terminates itself if `stop` is never run
+            .user_data(SHUTDOWN_USER_DATA)
+            .instance_initiated_shutdown_behavior(ShutdownBehavior::Terminate)
             .tag_specifications(
                 TagSpecification::builder()
                     .resource_type(ResourceType::Instance)
