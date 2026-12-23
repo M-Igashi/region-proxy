@@ -231,6 +231,14 @@ aws sts get-caller-identity
 
 The IAM policy predates v2.0.0. See [Upgrading from v1.3.0 or earlier](#upgrading-from-v130-or-earlier).
 
+**Already uses the SOCKS proxy ...**
+
+Another SOCKS proxy, such as a corporate one, is enabled in macOS. `start` stops before creating anything so that its settings are not overwritten. Turn it off, or keep it and set the proxy per app:
+
+```bash
+region-proxy start --no-system-proxy
+```
+
 **No region specified**
 
 ```bash

@@ -47,9 +47,34 @@ fn active_network_service() -> Result<String> {
     Ok("Wi-Fi".to_string())
 }
 
+/// Parse `networksetup -getsocksfirewallproxy` into `server:port` if the proxy is enabled
+fn parse_enabled_proxy(output: &str) -> Option<String> {
+    let field = |name| output.lines().find_map(|line| line.strip_prefix(name));
+    if field("Enabled: ")? != "Yes" {
+        return None;
+    }
+    Some(format!("{}:{}", field("Server: ")?, field("Port: ")?))
+}
+
+/// Fail if the active network service uses a SOCKS proxy other than `localhost:port`,
+/// because enabling ours would overwrite its settings. Returns the service name.
+pub fn ensure_no_other_socks_proxy(port: u16) -> Result<String> {
+    let service = active_network_service()?;
+    let output = networksetup(&["-getsocksfirewallproxy", &service])?;
+
+    match parse_enabled_proxy(&output) {
+        Some(other) if other != format!("localhost:{}", port) => bail!(
+            "{} already uses the SOCKS proxy {}. Turn it off in System Settings, or use 'region-proxy start --no-system-proxy' to keep it.",
+            service,
+            other
+        ),
+        _ => Ok(service),
+    }
+}
+
 /// Enable the SOCKS proxy on the active network service and return its name
 pub fn enable_socks_proxy(port: u16) -> Result<String> {
-    let service = active_network_service()?;
+    let service = ensure_no_other_socks_proxy(port)?;
     debug!("Enabling SOCKS proxy on {} (localhost:{})", service, port);
 
     let port = port.to_string();
