@@ -9,8 +9,15 @@ on:
 permissions:
   contents: read
 
+# A new push cancels the previous run of the same pull request; every commit on master is tested
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  # Debug info slows down the AWS SDK build and inflates the cache
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   build:
@@ -44,7 +51,7 @@ jobs:
         run: cargo fmt -- --check
 
       - name: Run clippy
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Build
         run: cargo build --verbose

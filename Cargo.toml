@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/M-Igashi/region-proxy"
 keywords = ["aws", "ec2", "proxy", "socks", "ssh"]
 categories = ["command-line-utilities", "network-programming"]
-exclude = ["CLAUDE.md", ".claude/"]
+exclude = ["CLAUDE.md", ".claude/", ".github/", "docs/"]
 
 [dependencies]
 aws-config = "1.8"
