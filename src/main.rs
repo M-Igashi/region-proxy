@@ -5,7 +5,7 @@ mod proxy;
 mod state;
 mod store;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use clap::{Parser, ValueEnum};
 use cli::{Cli, Commands, ConfigAction, UnsetOption};
@@ -281,9 +281,12 @@ async fn cmd_reconnect() -> Result<()> {
 
     info!("🖥️  Checking EC2 instance...");
     let ec2 = aws::Ec2Manager::new(&aws::load_config(&state.region).await, &state.region);
-    state.public_ip = ec2.wait_for_instance(&state.instance_id).await.context(
-        "Could not confirm that the instance is running. If it was terminated, use 'region-proxy stop' and then 'region-proxy start'.",
-    )?;
+    state.public_ip = ec2
+        .wait_for_instance(&state.instance_id)
+        .await
+        .map_err(|e| {
+            e.context("Could not confirm that the instance is running. If it was terminated, use 'region-proxy stop' and then 'region-proxy start'.")
+        })?;
     state.save()?;
 
     // The previous address stays allowed: removing it would need another IAM permission
