@@ -24,8 +24,8 @@ region-proxy config set-region ap-northeast-1
 # 3. Start the proxy
 region-proxy start
 
-# 4. Verify your IP is now in Tokyo
-curl ipinfo.io
+# 4. Verify your IP is now in Tokyo (curl ignores the macOS system proxy, so pass it explicitly)
+curl --proxy socks5h://localhost:1080 ipinfo.io
 
 # 5. Stop when done
 region-proxy stop
@@ -41,7 +41,7 @@ That's it! After the initial setup, just run `region-proxy start` and `region-pr
 - **Secure** – Uses SSH dynamic port forwarding (SOCKS5 proxy)
 - **macOS integration** – Automatically configures system-wide SOCKS proxy
 - **Clean shutdown** – Automatically terminates EC2 instance and cleans up all AWS resources
-- **Cost-effective** – Uses the smallest instance types (t4g.nano/t3.nano, ~$0.004/hour)
+- **Cost-effective** – About $0.01/hour in us-east-1 with the default t4g.nano, including the public IPv4 address and disk (data transfer is extra)
 
 ## Prerequisites
 
@@ -56,6 +56,12 @@ That's it! After the initial setup, just run `region-proxy start` and `region-pr
 ```bash
 brew tap M-Igashi/tap
 brew install region-proxy
+```
+
+### crates.io
+
+```bash
+cargo install region-proxy
 ```
 
 ### From Source
@@ -103,6 +109,9 @@ region-proxy list-regions --detailed
 region-proxy config show                        # Show current config
 region-proxy config set-region ap-northeast-1   # Set default region
 region-proxy config set-port 8080               # Set default port
+region-proxy config set-instance-type t3.nano   # Set default instance type
+region-proxy config set-no-system-proxy true    # Skip system proxy by default
+region-proxy config unset port                  # Clear one setting
 region-proxy config reset                       # Reset all settings
 ```
 
@@ -122,10 +131,10 @@ cd terraform
 terraform init
 terraform apply
 
-# Configure AWS CLI with the created credentials
-aws configure
-# Enter the access_key_id and secret_access_key from terraform output
+# Show the created credentials and enter them in AWS CLI
+terraform output -raw access_key_id
 terraform output -raw secret_access_key
+aws configure
 ```
 
 ### Option 2: CloudFormation
