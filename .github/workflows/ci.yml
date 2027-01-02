@@ -24,7 +24,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Hosted macOS runners are scarce, so pull requests skip macOS and
+        # the push to master after the merge covers it.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
         rust: [stable]
 
     steps:
